@@ -5,13 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="Mi Salud">
-<meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#15181d" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Alex H&amp;S">
+<meta name="theme-color" content="#0b0b0c">
 <meta name="robots" content="noindex">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'">
-<title>Mi Salud</title>
+<title>Alex H&amp;S</title>
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="img/icon-180.png">
 <link rel="icon" href="img/icon-192.png">
@@ -24,14 +23,16 @@
 <div id="modal" hidden></div>
 <div id="toast" role="status"></div>
 <nav id="tabs">
+  <button data-v="semana"><span>▦</span>Semana</button>
   <button data-v="hoy"><span>☀︎</span>Hoy</button>
   <button data-v="rutina"><span>◎</span>Rutina</button>
   <button data-v="historial"><span>☰</span>Historial</button>
-  <button data-v="tendencias"><span>↗︎</span>Tendencias</button>
+  <button data-v="tendencias"><span>↗︎</span>Progreso</button>
   <button data-v="notas"><span>✎</span>Notas</button>
 </nav>
 <script src="exercises.js"></script>
 <script src="figures.js"></script>
+<script src="fit.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

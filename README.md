@@ -1,4 +1,4 @@
-# Mi Salud
+# Alex H&S
 
 App web personal para registrar ejercicio, dolor, sueño, ánimo, medicamentos y notas médicas, con rutinas progresivas guiadas por un semáforo de dolor.
 

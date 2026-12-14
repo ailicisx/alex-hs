@@ -1,4 +1,4 @@
-// Mi Salud: todo se guarda solo en este dispositivo (localStorage).
+// Alex H&S: todo se guarda solo en este dispositivo (localStorage).
 'use strict';
 
 const KEY = 'misalud.v1';
@@ -28,7 +28,7 @@ function blankState() {
   return {
     version: 1,
     setupDone: false,
-    settings: { medName: '', cares: {}, mckenzie: true, routineOverride: {} },
+    settings: { medName: '', cares: {}, mckenzie: true, routineOverride: {}, trainDays: [1, 2, 4, 5, 6] },
     checkins: {},   // fecha -> registro
     sessions: [],   // sesiones de rutina terminadas
     activities: [], // actividades Garmin / manuales
@@ -43,6 +43,7 @@ let S;
 function load() {
   try { S = Object.assign(blankState(), JSON.parse(localStorage.getItem(KEY) || 'null') || {}); }
   catch { S = blankState(); }
+  S.settings = Object.assign(blankState().settings, S.settings || {});
 }
 function save() { localStorage.setItem(KEY, JSON.stringify(S)); }
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
@@ -107,17 +108,21 @@ function careDay(date = today()) {
   return base !== null && c.pain >= base + 3 || c.pain >= 7;
 }
 
-function routineFor(date) {
-  const key = S.settings.routineOverride[date] || WEEK[parseYmd(date).getDay()];
-  return key;
+// Plan semanal: los días de entrenamiento alternan fuerza y remo + piso; los demás son descanso activo.
+function planFor(date) {
+  const order = d => (d + 6) % 7; // lunes primero
+  const days = [...S.settings.trainDays].sort((a, b) => order(a) - order(b));
+  const i = days.indexOf(parseYmd(date).getDay());
+  return i < 0 ? 'descanso' : (i % 2 === 0 ? 'fuerza' : 'cardio');
 }
+function routineFor(date) { return S.settings.routineOverride[date] || planFor(date); }
 function routineItems(key) {
   return ROUTINES[key].items.filter(id => id !== 'mckenzie' || S.settings.mckenzie);
 }
 
 // ---------- Interfaz ----------
-let view = 'hoy';
-const views = { hoy: viewHoy, rutina: viewRutina, historial: viewHistorial, tendencias: viewTendencias, notas: viewNotas, ajustes: viewAjustes };
+let view = 'semana';
+const views = { semana: viewSemana, hoy: viewHoy, rutina: viewRutina, historial: viewHistorial, tendencias: viewTendencias, notas: viewNotas, ajustes: viewAjustes };
 
 function render() {
   if (!S.setupDone) { $('#main').innerHTML = viewSetup(); bindSetup(); $('#tabs').hidden = true; return; }
@@ -132,7 +137,7 @@ function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add
 // ---------- Bienvenida ----------
 function viewSetup() {
   return `<section class="card">
-    <h1>Bienvenido</h1>
+    <p class="brand">Alex H&amp;S</p><h1>Bienvenido</h1>
     <p>Esta app guarda todo <b>solo en este iPhone</b>. No hay cuentas ni servidor. Para no perder tus datos, haz un respaldo cifrado cada semana desde Ajustes.</p>
     <label>Medicamento diario (opcional)<input id="medName" placeholder="Nombre del medicamento"></label>
     <h3>Cuidados que debe respetar la app</h3>
@@ -150,6 +155,57 @@ function bindSetup() {
     S.setupDone = true; save(); render();
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
   };
+}
+
+
+// ---------- SEMANA ----------
+const DCORTO = ['D', 'L', 'M', 'M', 'J', 'V', 'S'];
+const monday = s => { const d = parseYmd(s); const k = (d.getDay() + 6) % 7; d.setDate(d.getDate() - k); return ymd(d); };
+function dayDone(d) {
+  const ses = S.sessions.filter(x => x.date === d);
+  const acts = S.activities.filter(a => a.date === d && (a.min || 0) >= 10 || a.date === d && a.sets && a.sets.length);
+  return { ses, acts, done: ses.length > 0 || acts.length > 0 };
+}
+function routineSummary(key) {
+  const items = routineItems(key);
+  const main = items.filter(id => ['fuerza', 'cardio'].includes(EXERCISES[id].block));
+  const rest = items.length - main.length;
+  return { main, rest, items };
+}
+function viewSemana() {
+  const t = today(), mon = monday(t);
+  const week = Array.from({ length: 7 }, (_, i) => addDays(mon, i));
+  const planned = week.filter(d => ROUTINES[routineFor(d)].train).length;
+  const doneN = week.filter(d => d <= t && dayDone(d).done).length;
+  const mins = week.reduce((a, d) => a + S.sessions.filter(x => x.date === d).reduce((b, x) => b + (x.minutes || 0), 0) + S.activities.filter(x => x.date === d).reduce((b, x) => b + (x.min || 0), 0), 0);
+  const pains = week.map(d => S.checkins[d] && S.checkins[d].pain).filter(v => v != null);
+  let html = `<header class="page"><p class="brand">Alex H&amp;S</p><h1>Tu semana</h1><p class="muted">${fmtShort(mon)} – ${fmtShort(addDays(mon, 6))}</p></header>
+  <section class="card"><div class="weekstrip">${week.map(d => {
+    const rk = routineFor(d), r = ROUTINES[rk], dd = dayDone(d), c = S.checkins[d];
+    const st = d < t ? (dd.done ? 'done' : (r.train ? 'miss' : 'rest')) : d === t ? (dd.done ? 'done today' : 'today') : (r.train ? 'plan' : 'rest');
+    return `<button class="day ${st}" data-act="dayDetail" data-d="${d}"><b>${DCORTO[parseYmd(d).getDay()]}</b><span>${parseYmd(d).getDate()}</span><i>${dd.done ? '✓' : r.train ? (rk === 'fuerza' ? 'F' : 'R') : '·'}</i><small>${c ? 'dolor ' + c.pain : ''}</small></button>`;
+  }).join('')}</div>
+  <div class="stats"><div><span class="big">${doneN}/${planned}</span><small>sesiones</small></div><div><span class="big">${mins}</span><small>min de ejercicio</small></div><div><span class="big">${pains.length ? (pains.reduce((a, b) => a + b, 0) / pains.length).toFixed(1) : '–'}</span><small>dolor promedio</small></div></div>
+  <p class="muted small">F = fuerza · R = remo + piso · ✓ = registrado. Toca un día para cambiar su rutina.</p></section>
+  <h2 class="sec">Hoy y próximos días</h2>`;
+  for (let i = 0; i < 7; i++) {
+    const d = addDays(t, i), rk = routineFor(d), r = ROUTINES[rk], sm = routineSummary(rk), dd = dayDone(d);
+    html += `<section class="card dayc ${i === 0 ? 'hoy' : ''}"><div class="row between"><h3>${i === 0 ? 'Hoy' : i === 1 ? 'Mañana' : fmtDate(d)}${i < 2 ? ` <span class="muted">· ${fmtDate(d)}</span>` : ''}</h3><span class="pill">${r.short}</span></div>
+      <p><b>${r.name}</b> · aprox. ${r.minutes} min${dd.done && i === 0 ? ' · ✓ registrado' : ''}</p>
+      ${sm.main.length ? `<ul class="plan">${sm.main.map(id => `<li><span>${EXERCISES[id].name}</span><small>${presc(id).label}</small></li>`).join('')}</ul>` : ''}
+      <details><summary>${sm.main.length ? `+ ${sm.rest} ejercicios de movilidad y core` : `Ver los ${sm.items.length} ejercicios`}</summary><ul class="plan">${sm.items.filter(id => !sm.main.includes(id)).map(id => `<li><span>${EXERCISES[id].name}</span><small>${presc(id).label}</small></li>`).join('')}</ul></details>
+      ${i === 0 ? `<button class="primary" data-act="startRoutine">${S.draft && S.draft.date === t ? 'Continuar sesión' : 'Empezar rutina de hoy'}</button>` : ''}
+    </section>`;
+  }
+  html += `<p class="muted small">Los niveles pueden subir o bajar según tu semáforo de dolor.</p>`;
+  return html;
+}
+function dayDetail(d) {
+  const rk = routineFor(d);
+  modal(`<h2>${fmtDate(d)}</h2><p>Plan: <b>${ROUTINES[rk].name}</b></p>
+  <p class="muted">Cambiar la rutina de este día:</p>
+  ${Object.entries(ROUTINES).map(([k, v]) => `<button class="${k === rk ? 'primary' : ''}" data-act="setRoutine" data-d="${d}" data-r="${k}">${v.name}</button>`).join('')}
+  ${S.settings.routineOverride[d] ? `<button class="link" data-act="resetDay" data-d="${d}">Volver al plan original</button>` : ''}`);
 }
 
 // ---------- HOY ----------
@@ -175,7 +231,7 @@ function viewHoy() {
     html += `<section class="card"><div class="row between"><h2>Registro de la mañana</h2><button class="link" data-act="editCheckin">Editar</button></div>
       <div class="stats">
         <div><span class="big p${c.pain}">${c.pain}</span><small>dolor</small></div>
-        <div><span class="big">${c.sleepH ?? '–'}</span><small>h sueño</small></div>
+        <div><span class="big">${c.sleepH ?? '–'}</span><small>h sueño real${c.sleepFenix != null ? ` (Fenix ${c.sleepFenix})` : ''}</small></div>
         <div><span class="big">${c.mood ?? '–'}</span><small>ánimo</small></div>
         <div><span class="big">${c.energy ?? '–'}</span><small>energía</small></div>
       </div>
@@ -212,12 +268,16 @@ function healthLine(h) {
 }
 
 function checkinForm(c, h) {
-  const sleep = c.sleepH ?? (h && h.sleepH) ?? '';
+  const fenix = c.sleepFenix ?? (h && h.sleepH) ?? '';
   return `<section class="card" id="checkin"><h2>Registro de la mañana</h2>
     <label>Dolor lumbar al despertar (0-10)</label>${scale('pain', c.pain)}
     <label>Rigidez</label><div class="seg" data-name="stiff">${['Nada', 'Leve', 'Moderada', 'Fuerte'].map((t, i) => `<button type="button" data-v="${i}" class="${c.stiff === i ? 'sel' : ''}">${t}</button>`).join('')}</div>
-    <div class="row gap"><label class="grow">Horas de sueño<input type="number" step="0.1" inputmode="decimal" id="sleepH" value="${sleep}"></label>
-    <label class="grow">Calidad del sueño (1-5)${scale('sleepQ', c.sleepQ, 5, 1)}</label></div>
+    <h3>Sueño</h3>
+    <div class="row gap"><label class="grow">Según el Fenix (h)<input type="number" step="0.1" inputmode="decimal" id="sleepFenix" value="${fenix}" placeholder="—"></label>
+    <label class="grow">Según tú (h reales)<input type="number" step="0.1" inputmode="decimal" id="sleepH" value="${c.sleepH ?? ''}" placeholder="${fenix}"></label></div>
+    <label>Despertares en la noche</label><div class="seg" data-name="wakes">${['0', '1', '2', '3+'].map((t, i) => `<button type="button" data-v="${i}" class="${c.wakes === i ? 'sel' : ''}">${t}</button>`).join('')}</div>
+    <label>¿Qué tan descansado te sientes? (1-5)</label>${scale('sleepQ', c.sleepQ, 5, 1)}
+    <p class="muted small">Si no escribes tus horas, se usan las del Fenix.</p>
     <label>Ánimo (1-5)</label>${scale('mood', c.mood, 5, 1)}
     <label>Energía (1-5)</label>${scale('energy', c.energy, 5, 1)}
     ${S.settings.medName ? `<label class="check"><input type="checkbox" id="med" ${c.med ? 'checked' : ''}> Tomé ${esc(S.settings.medName)}</label>` : ''}
@@ -238,7 +298,10 @@ function saveCheckin() {
   const isNew = !S.checkins[d];
   S.checkins[d] = {
     pain, stiff: get('stiff'), sleepQ: get('sleepQ'), mood: get('mood'), energy: get('energy'),
-    sleepH: $('#sleepH').value === '' ? null : Number($('#sleepH').value),
+    sleepFenix: $('#sleepFenix').value === '' ? null : Number($('#sleepFenix').value),
+    sleepH: $('#sleepH').value !== '' ? Number($('#sleepH').value) : ($('#sleepFenix').value === '' ? null : Number($('#sleepFenix').value)),
+    sleepOwn: $('#sleepH').value !== '',
+    wakes: get('wakes'),
     med: $('#med') ? $('#med').checked : null,
     analgesic: $('#analgesic').value.trim(),
     alarms: [...document.querySelectorAll('[data-alarm]:checked')].map(x => x.dataset.alarm),
@@ -283,6 +346,7 @@ function exerciseCard(id, i, it) {
   return `<section class="card ex ${it && it.light ? 'done ' + it.light : ''}" id="ex${i}">
     <div class="row between"><h2>${ex.name}</h2>${ex.fixed ? '' : `<span class="pill">Nivel ${st.level}/${ex.levels.length}</span>`}</div>
     <p class="presc">${p.label}</p>
+    ${(() => { const lf = lastFenix(id); return lf ? `<p class="fenix">⌚ Último en el Fenix (${fmtShort(lf.date)}): ${setsSummary(lf.sets)}</p>` : ''; })()}
     ${exerciseFigures(ex)}
     <div class="why">
       <p><b>Esto me ayuda para</b> ${ex.why.ayuda}.</p>
@@ -354,6 +418,7 @@ function viewHistorial() {
       const a = x.a;
       html += `<section class="card hist"><div class="row between"><b>${esc(a.type)}</b><span class="muted">${fmtShort(a.date)}${a.time ? ' ' + esc(a.time) : ''}</span></div>
       <p>${[a.min && `${a.min} min`, a.km && `${a.km} km`, a.hr && `FC ${a.hr}`, a.kcal && `${a.kcal} kcal`].filter(Boolean).join(' · ')}${a.source ? ` <span class="pill">${esc(a.source)}</span>` : ''}</p>${a.note ? `<p class="muted">${esc(a.note)}</p>` : ''}
+      ${a.sets && a.sets.length ? `<ul class="plan">${groupSets(a.sets).map(g => `<li><span>${esc(g.name)}</span><small>${setsSummary(g.sets)}</small></li>`).join('')}</ul>` : ''}
       <button class="link danger small" data-act="delActivity" data-id="${a.id}">Borrar</button></section>`;
     }
   }
@@ -373,9 +438,11 @@ function num(v) { return v === '' || v === null || v === undefined ? null : Numb
 function viewTendencias() {
   const days = Array.from({ length: 30 }, (_, i) => addDays(today(), i - 29));
   const pain = days.map(d => ({ x: d, y: S.checkins[d] ? S.checkins[d].pain : null }));
-  const sleep = days.map(d => ({ x: d, y: S.checkins[d] && S.checkins[d].sleepH != null ? S.checkins[d].sleepH : (S.health[d] && S.health[d].sleepH) || null }));
+  const sleep = days.map(d => ({ x: d, y: S.checkins[d] && S.checkins[d].sleepH != null ? S.checkins[d].sleepH : null }));
+  const sleepF = days.map(d => ({ x: d, y: S.checkins[d] && S.checkins[d].sleepFenix != null ? S.checkins[d].sleepFenix : (S.health[d] && S.health[d].sleepH) || null }));
+  const diffs = days.filter(d => S.checkins[d] && S.checkins[d].sleepOwn && S.checkins[d].sleepFenix != null).map(d => S.checkins[d].sleepFenix - S.checkins[d].sleepH);
+  const gap = diffs.length ? diffs.reduce((a, b) => a + b, 0) / diffs.length : null;
   // minutos por semana (8 semanas, semana inicia lunes)
-  const monday = s => { const d = parseYmd(s); const k = (d.getDay() + 6) % 7; d.setDate(d.getDate() - k); return ymd(d); };
   const weeks = Array.from({ length: 8 }, (_, i) => addDays(monday(today()), (i - 7) * 7));
   const mins = weeks.map(w => {
     const end = addDays(w, 7);
@@ -386,21 +453,25 @@ function viewTendencias() {
   const avg = arr => { const v = arr.filter(p => p.y !== null); return v.length ? (v.reduce((a, p) => a + p.y, 0) / v.length) : null; };
   const a7 = avg(pain.slice(-7)), p7 = avg(pain.slice(-14, -7));
   const trend = a7 !== null && p7 !== null ? (a7 < p7 - 0.4 ? 'bajando ↓' : a7 > p7 + 0.4 ? 'subiendo ↑' : 'estable') : '–';
-  return `<header class="page"><h1>Tendencias</h1></header>
+  return `<header class="page"><h1>Progreso</h1></header>
   <section class="card"><div class="stats">
     <div><span class="big">${a7 !== null ? a7.toFixed(1) : '–'}</span><small>dolor prom. 7 días</small></div>
     <div><span class="big">${trend}</span><small>vs semana anterior</small></div>
     <div><span class="big">${mins[7].y}</span><small>min ejercicio esta semana</small></div>
   </div></section>
   <section class="card"><h3>Dolor al despertar (0-10), últimos 30 días</h3>${lineChart(pain, 0, 10, 'pain')}${tableView(pain, 'Dolor')}</section>
-  <section class="card"><h3>Horas de sueño, últimos 30 días</h3>${lineChart(sleep, 0, 10, 'sleep')}${tableView(sleep, 'Horas')}</section>
+  <section class="card"><h3>Horas de sueño, últimos 30 días</h3>
+    <div class="legend"><span class="sw s1"></span>Según tú <span class="sw s2"></span>Según el Fenix</div>
+    ${lineChart(sleep, 0, 10, 'sleep', sleepF)}
+    ${gap !== null ? `<p class="muted">En promedio el Fenix marca ${Math.abs(gap).toFixed(1)} h ${gap >= 0 ? 'más' : 'menos'} de lo que tú registras (${diffs.length} noches comparadas).</p>` : ''}
+    ${tableView(sleep, 'Horas (tú)')}</section>
   <section class="card"><h3>Minutos de ejercicio por semana</h3>${barChart(mins)}${tableView(mins, 'Minutos', true)}</section>`;
 }
 function tableView(arr, label, week) {
   const rows = arr.filter(p => p.y !== null && p.y !== 0 || week).map(p => `<tr><td>${week ? 'Sem. ' : ''}${fmtShort(p.x)}</td><td>${p.y ?? '–'}</td></tr>`).join('');
   return `<details><summary>Ver tabla</summary><table><tr><th>Fecha</th><th>${label}</th></tr>${rows || '<tr><td colspan="2">Sin datos</td></tr>'}</table></details>`;
 }
-function lineChart(pts, min, max, id) {
+function lineChart(pts, min, max, id, pts2) {
   const W = 320, H = 150, L = 26, R = 8, T = 10, B = 22;
   const x = i => L + i * (W - L - R) / (pts.length - 1);
   const y = v => T + (H - T - B) * (1 - (v - min) / (max - min));
@@ -408,10 +479,13 @@ function lineChart(pts, min, max, id) {
   pts.forEach((p, i) => { if (p.y === null) { pen = false; return; } path += `${pen ? 'L' : 'M'}${x(i).toFixed(1)},${y(p.y).toFixed(1)} `; pen = true; });
   const grid = [0, 5, 10].map(v => `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="axis" x="${L - 6}" y="${y(v) + 3}" text-anchor="end">${v}</text>`).join('');
   const lbls = [0, 14, 29].map(i => `<text class="axis" x="${x(i)}" y="${H - 6}" text-anchor="${i === 0 ? 'start' : i === 29 ? 'end' : 'middle'}">${fmtShort(pts[i].x)}</text>`).join('');
-  const dots = pts.map((p, i) => p.y === null ? '' : `<circle class="dot" cx="${x(i)}" cy="${y(p.y)}" r="4"/>`).join('');
-  const hits = pts.map((p, i) => p.y === null ? '' : `<rect class="hit" x="${x(i) - 5}" y="${T}" width="10" height="${H - T - B}" data-tip="${fmtShort(p.x)}: ${p.y}"/>`).join('');
+  let path2 = ''; pen = false;
+  (pts2 || []).forEach((p, i) => { if (p.y === null) { pen = false; return; } path2 += `${pen ? 'L' : 'M'}${x(i).toFixed(1)},${y(p.y).toFixed(1)} `; pen = true; });
+  const dots = pts.map((p, i) => p.y === null ? '' : `<circle class="dot" cx="${x(i)}" cy="${y(p.y)}" r="4"/>`).join('')
+    + (pts2 || []).map((p, i) => p.y === null ? '' : `<circle class="dot d2" cx="${x(i)}" cy="${y(p.y)}" r="3.5"/>`).join('');
+  const hits = pts.map((p, i) => (p.y === null && !(pts2 && pts2[i].y !== null)) ? '' : `<rect class="hit" x="${x(i) - 5}" y="${T}" width="10" height="${H - T - B}" data-tip="${fmtShort(p.x)}: ${p.y ?? '–'}${pts2 ? ` (Fenix ${pts2[i].y ?? '–'})` : ''}"/>`).join('');
   const has = pts.some(p => p.y !== null);
-  return `<div class="chart"><svg viewBox="0 0 ${W} ${H}">${grid}${lbls}<path class="line" d="${path}"/>${dots}${hits}${has ? '' : `<text class="axis" x="${W / 2}" y="${H / 2}" text-anchor="middle">Sin registros todavía</text>`}</svg><div class="tip"></div></div>`;
+  return `<div class="chart"><svg viewBox="0 0 ${W} ${H}">${grid}${lbls}${path2 ? `<path class="line l2" d="${path2}"/>` : ''}<path class="line" d="${path}"/>${dots}${hits}${has ? '' : `<text class="axis" x="${W / 2}" y="${H / 2}" text-anchor="middle">Sin registros todavía</text>`}</svg><div class="tip"></div></div>`;
 }
 function barChart(pts) {
   const W = 320, H = 150, L = 30, R = 8, T = 10, B = 22;
@@ -458,7 +532,7 @@ function reportText() {
     `Resumen ${fmtShort(start)} – ${fmtShort(end)}`,
     '',
     `Dolor lumbar al despertar: promedio ${avg(pains)}/10 (${pains.length} registros). Primera mitad ${avg(first)}, segunda mitad ${avg(second)}. Mínimo ${pains.length ? Math.min(...pains) : '–'}, máximo ${pains.length ? Math.max(...pains) : '–'}.`,
-    `Sueño promedio: ${avg(cs.map(([, c]) => c.sleepH).filter(v => v != null))} h.`,
+    `Sueño promedio: ${avg(cs.map(([, c]) => c.sleepH).filter(v => v != null))} h según mi registro; ${avg(cs.map(([, c]) => c.sleepFenix).filter(v => v != null))} h según el Fenix.`,
     `Sesiones de rutina: ${sess.length}. Otras actividades: ${acts.length} (${acts.reduce((a, x) => a + (x.min || 0), 0)} min).`,
     `Ejercicios con dolor >5 durante la ejecución: ${Object.keys(reds).length ? Object.entries(reds).map(([id, n]) => `${EXERCISES[id].name} (${n})`).join(', ') : 'ninguno'}.`,
     `Niveles actuales: ${Object.keys(EXERCISES).filter(id => !EXERCISES[id].fixed).map(id => `${EXERCISES[id].name} ${lvl(id).level}/${EXERCISES[id].levels.length}`).join('; ')}.`,
@@ -480,12 +554,28 @@ function viewAjustes() {
     <label class="filebtn">Restaurar respaldo<input type="file" id="bkFile" accept=".json,application/json"></label>
     <p class="muted">Si olvidas la contraseña, el respaldo no se puede abrir. Nadie puede recuperarla.</p>
   </section>
-  <section class="card"><h2>Datos del Garmin Fenix</h2>
-    <p><b>Opción 1, Atajo de Salud:</b> corre tu atajo “Mi Salud” y luego toca:</p>
+  <section class="card"><h2>Días de entrenamiento</h2>
+    <p class="muted">Recomendado: 4 o 5 días. Se alternan fuerza y remo + piso; los demás días son descanso activo (movilidad 12 min).</p>
+    <div class="chips">${[1, 2, 3, 4, 5, 6, 0].map(d => `<button class="${S.settings.trainDays.includes(d) ? 'sel' : ''}" data-act="toggleDay" data-day="${d}">${DIAS[d].slice(0, 3)}</button>`).join('')}</div>
+    <p>${S.settings.trainDays.length} días por semana${S.settings.trainDays.length < 4 || S.settings.trainDays.length > 5 ? ' · <span class="warnt">fuera de tu rango habitual de 4-5</span>' : ''}</p>
+  </section>
+  <section class="card"><h2>Pesos y series del Fenix</h2>
+    <p>Así no registras dos veces: tú anotas en el Fenix y la app lee series, repeticiones y kilos del archivo de la actividad.</p>
+    <ol class="steps"><li>En Safari abre connect.garmin.com e inicia sesión.</li><li>Abre la actividad de fuerza → engrane ⚙︎ → <b>Exportar archivo</b> (o “Exportar original”).</li><li>Se guarda un .zip en Archivos. Tócalo aquí abajo.</li></ol>
+    <label class="filebtn">Importar actividad del Fenix (.zip o .fit)<input type="file" id="fitFile" accept=".zip,.fit,application/zip,application/octet-stream"></label>
+  </section>
+  <section class="card"><h2>Mandar rutinas al Fenix</h2>
+    <p>Genera tus rutinas con los niveles actuales para que el reloj te guíe ejercicio por ejercicio.</p>
+    <div class="row gap"><button data-act="exportFit" data-k="fuerza">Fuerza (.fit)</button><button data-act="exportFit" data-k="remo">Remo (.fit)</button><button data-act="exportFit" data-k="piso">Piso (.fit)</button><button data-act="exportFit" data-k="descanso">Movilidad (.fit)</button></div>
+    <p class="muted small">Pásalos a la Mac (AirDrop), conecta el Fenix por cable y cópialos a la carpeta GARMIN/NewFiles del reloj. Aparecen en Entrenamientos.</p>
+    <button class="link" data-act="recipe">Prefiero crearlas a mano en Garmin Connect: ver receta</button>
+  </section>
+  <section class="card"><h2>Sueño y actividades de Apple Salud</h2>
+    <p><b>Atajo de Salud:</b> corre tu atajo y luego toca:</p>
     <button data-act="pasteHealth">Pegar datos de Salud</button>
     <textarea id="healthText" rows="3" placeholder="O pega aquí el texto del atajo"></textarea>
     <button class="small" data-act="importHealthText">Importar texto</button>
-    <p><b>Opción 2, CSV de Garmin Connect:</b> en connect.garmin.com → Actividades → Exportar CSV.</p>
+    <p><b>CSV de Garmin Connect:</b> en connect.garmin.com → Actividades → Exportar CSV.</p>
     <label class="filebtn">Importar CSV de actividades<input type="file" id="csvFile" accept=".csv,text/csv"></label>
   </section>
   <section class="card"><h2>Cuidados y medicamento</h2>
@@ -584,14 +674,98 @@ async function exportBackup() {
   // b64 en bloques para no exceder límites con datos grandes
   const bytes = new Uint8Array(data); let bin = '';
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  const out = JSON.stringify({ app: 'misalud', v: 1, salt: b64(salt), iv: b64(iv), data: btoa(bin) });
-  const name = `respaldo-misalud-${today()}.json`;
-  const file = new File([out], name, { type: 'application/json' });
+  const out = JSON.stringify({ app: 'alexhs', v: 1, salt: b64(salt), iv: b64(iv), data: btoa(bin) });
+  await shareFile(out, `respaldo-alexhs-${today()}.json`, 'application/json');
+}
+async function shareFile(content, name, type) {
+  const file = new File([content], name, { type });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: name }); toast('Respaldo listo'); return; } catch (e) { if (e.name === 'AbortError') return; }
+    try { await navigator.share({ files: [file], title: name }); toast('Archivo listo'); return; } catch (e) { if (e.name === 'AbortError') return; }
   }
   const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name; a.click();
-  toast('Respaldo descargado');
+  toast('Archivo descargado');
+}
+
+// ---------- Garmin: importar series del Fenix y exportar rutinas ----------
+const GNAME = { gato: 'Cat Camel', basculacion: 'Neutral Pelvic Position', rodillasPecho: 'Lying Knee To Chest Stretch', isquios: 'Hamstring Stretch', piriforme: 'Lying Piriformis Stretch', mckenzie: 'Cobra', puente: 'Hip Raise', puenteMarcha: 'Marching Hip Raise', birddog: 'Quadruped With Leg Lift', deadbug: 'Dead Bug', curlup: 'McGill Curl-Up', plancha: 'Side Plank', planchaFrontal: 'Kneeling Plank', abduccion: 'Side Lying Leg Raise', sentadilla: 'Goblet Squat', bisagra: 'Romanian Deadlift', remoMancuerna: 'Dumbbell Row', pressPecho: 'Bench Press (categoría)', jalon: 'Lat Pulldown', pallof: 'Cable Core Press', maleta: "Farmer's Walk", remoC2: 'Rowing Machine', remoC2warm: 'Rowing Machine' };
+function exFromGarmin(cat, name) {
+  const all = Object.entries(EXERCISES).filter(([, e]) => e.g && e.g[0] === cat);
+  const exact = all.find(([, e]) => e.g[1] === name);
+  return (exact || all[0] || [null])[0];
+}
+async function importFit(file) {
+  try {
+    const a = await readFitFile(file);
+    const date = ymd(a.date), time = `${pad(a.date.getHours())}:${pad(a.date.getMinutes())}`;
+    const sets = a.sets.map(x => Object.assign(x, { exId: exFromGarmin(x.cat, x.name) }));
+    const type = sets.length ? 'Fuerza (Fenix)' : a.sport === 15 ? 'Remo (Fenix)' : a.sport === 11 ? 'Caminata (Fenix)' : 'Actividad (Fenix)';
+    if (S.activities.some(x => x.date === date && x.time === time && x.source === 'Fenix')) { toast('Esa actividad ya estaba importada'); return; }
+    S.activities.push({ id: uid(), date, time, type, min: a.min, hr: a.hr, kcal: a.kcal, km: a.km, source: 'Fenix', sets });
+    save(); render();
+    toast(sets.length ? `Importadas ${sets.length} series de ${new Set(sets.map(x => x.exId || x.cat)).size} ejercicios` : 'Actividad importada');
+  } catch (e) { toast('No pude leer ese archivo. Usa el .zip o .fit exportado de Garmin Connect.'); }
+}
+function setsSummary(sets) {
+  const reps = sets.map(x => x.reps).filter(v => v != null), kgs = sets.map(x => x.kg).filter(v => v);
+  return `${sets.length} ${sets.length === 1 ? 'serie' : 'series'}${reps.length ? ' · ' + reps.join('/') + ' reps' : ''}${kgs.length ? ' · ' + Math.max(...kgs) + ' kg' : ''}`;
+}
+function groupSets(sets) {
+  const g = {};
+  for (const x of sets) { const k = x.exId || 'c' + x.cat; (g[k] = g[k] || []).push(x); }
+  return Object.entries(g).map(([k, v]) => ({ name: EXERCISES[k] ? EXERCISES[k].name : (GARMIN_CAT[v[0].cat] || 'Ejercicio'), sets: v }));
+}
+function lastFenix(exId) {
+  const acts = S.activities.filter(a => a.sets && a.sets.some(x => x.exId === exId)).sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
+  if (!acts.length) return null;
+  return { date: acts[0].date, sets: acts[0].sets.filter(x => x.exId === exId) };
+}
+function fitSteps(ids) {
+  const steps = [];
+  for (const id of ids) {
+    const ex = EXERCISES[id], p = presc(id), g = ex.g || [];
+    if (ex.cardio === 'rowing' || ex.warm) {
+      if (ex.warm || !p.intervals) {
+        if (!ex.warm && p.min > 8) steps.push({ kind: 'time', value: 300, intensity: 2, cat: g[0], ex: g[1], notes: 'Calentamiento suave' });
+        steps.push({ kind: 'time', value: (ex.warm ? p.min : p.min - (p.min > 8 ? 5 : 0)) * 60, intensity: ex.warm ? 2 : 0, cat: g[0], ex: g[1], notes: ex.warm ? 'Calentamiento muy suave' : 'Zona 2: puedes platicar' });
+      } else {
+        steps.push({ kind: 'time', value: 600, intensity: 2, cat: g[0], ex: g[1], notes: 'Calentamiento zona 1-2' });
+        const first = steps.length;
+        steps.push({ kind: 'time', value: 60, intensity: 0, cat: g[0], ex: g[1], notes: 'Firme (zona 3-4)' });
+        steps.push({ kind: 'time', value: 120, intensity: 4, cat: g[0], ex: g[1], notes: 'Suave' });
+        steps.push({ kind: 'repeat', back: first, times: p.intervals });
+        steps.push({ kind: 'time', value: Math.max(5, p.min - 10 - p.intervals * 3) * 60, intensity: 3, cat: g[0], ex: g[1], notes: 'Zona 2 y enfriamiento' });
+      }
+      continue;
+    }
+    if (ex.cardio) { steps.push({ kind: 'time', value: p.min * 60, intensity: 0, notes: ex.name }); continue; }
+    const first = steps.length;
+    steps.push({ kind: p.reps ? 'reps' : p.sec ? 'time' : 'open', value: p.reps || p.sec, intensity: 0, cat: g[0], ex: g[1], kg: p.kg || null, notes: p.label });
+    if ((p.sets || 1) > 1) {
+      steps.push({ kind: 'time', value: ex.block === 'fuerza' ? 75 : 30, intensity: 1, notes: 'Descanso' });
+      steps.push({ kind: 'repeat', back: first, times: p.sets });
+    }
+  }
+  return steps;
+}
+const FIT_PACKS = {
+  fuerza: () => ({ name: 'AHS Fuerza', sport: 10, sub: 20, ids: routineItems('fuerza') }),
+  remo: () => ({ name: 'AHS Remo', sport: 15, sub: 14, ids: ['remoC2'] }),
+  piso: () => ({ name: 'AHS Piso', sport: 10, sub: 20, ids: routineItems('cardio').filter(id => id !== 'remoC2') }),
+  descanso: () => ({ name: 'AHS Movilidad', sport: 10, sub: 19, ids: routineItems('descanso') }),
+};
+async function exportFit(k) {
+  const pk = FIT_PACKS[k]();
+  const bytes = buildWorkoutFit(pk.name, pk.sport, pk.sub, fitSteps(pk.ids));
+  await shareFile(bytes, `${pk.name.replace(/\s+/g, '_')}.fit`, 'application/octet-stream');
+}
+function showRecipe() {
+  const block = (title, ids) => `<h3>${title}</h3><ol class="steps">${ids.map(id => { const p = presc(id), ex = EXERCISES[id]; return `<li><b>${ex.name}</b> — ${p.label}${GNAME[id] ? `<br><small class="muted">En Garmin búscalo como: ${GNAME[id]}</small>` : ''}</li>`; }).join('')}</ol>`;
+  modal(`<h2>Receta para Garmin Connect</h2>
+  <p>En la app Garmin Connect: <b>Más → Entrenamiento y planificación → Entrenamientos → Crear entrenamiento → Fuerza</b>. Agrega cada ejercicio con sus series, repeticiones y peso. Guarda y toca <b>Enviar al dispositivo</b>. Los nombres de los menús pueden variar un poco según la versión.</p>
+  ${block('AHS Fuerza', routineItems('fuerza'))}
+  ${block('AHS Piso', routineItems('cardio').filter(id => id !== 'remoC2'))}
+  ${block('AHS Remo (entrenamiento de remo en interior)', ['remoC2'])}
+  <p class="muted small">Cuando la app suba un nivel, actualiza el peso o las repeticiones en Connect.</p>`);
 }
 async function importBackup(file) {
   const pass = $('#bkPass').value;
@@ -637,8 +811,13 @@ document.addEventListener('click', async e => {
   switch (act) {
     case 'saveCheckin': saveCheckin(); break;
     case 'editCheckin': { const d = today(); $('#main').innerHTML = `<header class="page"><h1>Hoy</h1></header>` + checkinForm(S.checkins[d], S.health[d]); S._editing = true; break; }
-    case 'setRoutine': S.settings.routineOverride = { [today()]: t.dataset.r }; if (S.draft && S.draft.date === today() && !S.draft.items.some(i => i.light)) S.draft = null; save(); render(); break;
+    case 'setRoutine': S.settings.routineOverride[t.dataset.d || today()] = t.dataset.r; closeModal(); for (const k of Object.keys(S.settings.routineOverride)) if (k < addDays(today(), -30)) delete S.settings.routineOverride[k]; if (S.draft && S.draft.date === today() && !S.draft.items.some(i => i.light)) S.draft = null; save(); render(); break;
     case 'startRoutine': startRoutine(); break;
+    case 'dayDetail': dayDetail(t.dataset.d); break;
+    case 'resetDay': delete S.settings.routineOverride[t.dataset.d]; save(); closeModal(); render(); break;
+    case 'toggleDay': { const d = Number(t.dataset.day); const a = S.settings.trainDays; const i = a.indexOf(d); if (i >= 0) a.splice(i, 1); else a.push(d); save(); render(); break; }
+    case 'exportFit': exportFit(t.dataset.k); break;
+    case 'recipe': showRecipe(); break;
     case 'finishRoutine': finishRoutine(); break;
     case 'cancelRoutine': if (confirmBox('¿Descartar la sesión en curso?')) { S.draft = null; save(); go('hoy'); } break;
     case 'timer': startTimer(Number(t.dataset.s)); break;
@@ -672,6 +851,7 @@ document.addEventListener('click', async e => {
 document.addEventListener('change', e => {
   if (e.target.id === 'bkFile' && e.target.files[0]) importBackup(e.target.files[0]);
   if (e.target.id === 'csvFile' && e.target.files[0]) e.target.files[0].text().then(importGarminCSV);
+  if (e.target.id === 'fitFile' && e.target.files[0]) importFit(e.target.files[0]);
 });
 // Tooltips de las gráficas (toque o puntero)
 document.addEventListener('pointerover', e => {
