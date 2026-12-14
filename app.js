@@ -327,7 +327,7 @@ function viewRutina() {
   if (!dr) return `<header class="page"><h1>Rutina</h1></header><section class="card"><p>No hay sesión en curso.</p><button class="primary" data-act="startRoutine">Empezar la rutina de hoy</button></section>${catalogHTML()}`;
   const r = ROUTINES[dr.routine];
   const doneN = dr.items.filter(i => i.light).length;
-  let html = `<header class="page"><h1>${r.name}</h1><p class="muted">${doneN}/${dr.items.length} ejercicios</p></header>
+  let html = `<header class="page"><h1>${r.name}</h1><p class="muted">${dr.date !== today() ? `Registro del ${fmtDate(dr.date)} · ` : ''}${doneN}/${dr.items.length} ejercicios</p></header>
   <section class="card"><label>Dolor antes de empezar (0-10)</label>${scale('painBefore', dr.painBefore)}</section>
   <section class="card subtle"><h3>Semáforo de dolor</h3><p>Al terminar cada ejercicio marca cómo fue el dolor <b>durante</b> el ejercicio:<br>🟢 0-3 sigue igual o progresa · 🟡 4-5 se mantiene · 🔴 más de 5 baja de nivel. Si algo duele fuerte, detente.</p></section>`;
   dr.items.forEach((it, i) => { html += exerciseCard(it.id, i, it); });
@@ -375,7 +375,7 @@ function finishRoutine() {
   dr.note = $('#snote').value.trim();
   if (!dr.items.some(i => i.light && i.light !== 'omitido')) { toast('Marca al menos un ejercicio con el semáforo'); return; }
   dr.minutes = Math.round((Date.now() - dr.start) / 60000);
-  if (dr.minutes < 5 || dr.minutes > 180) dr.minutes = ROUTINES[dr.routine].minutes;
+  if (dr.minutes < 5 || dr.minutes > 180 || dr.past) dr.minutes = dr.fixedMin || ROUTINES[dr.routine].minutes;
   const msgs = applySession(dr);
   S.sessions.push(dr);
   S.draft = null;
@@ -405,7 +405,7 @@ function viewHistorial() {
     ...S.activities.map(a => ({ date: a.date, kind: 'act', a })),
   ].sort((x, y) => (y.date + (y.a ? y.a.time || '' : '')).localeCompare(x.date + (x.a ? x.a.time || '' : '')));
   let html = `<header class="page"><h1>Historial</h1></header>
-  <section class="card"><button class="primary" data-act="addActivity">+ Registrar actividad</button>
+  <section class="card"><button class="primary" data-act="pastRoutine">+ Registrar rutina ya hecha</button><button data-act="addActivity">+ Registrar otra actividad</button>
   <p class="muted">Las actividades del Fenix se importan en Ajustes.</p></section>`;
   if (!items.length) html += `<section class="card"><p class="muted">Aún no hay registros.</p></section>`;
   for (const x of items.slice(0, 120)) {
@@ -878,6 +878,17 @@ document.addEventListener('click', async e => {
     case 'stopTimer': clearInterval(timerInt); $('#timerBar').hidden = true; break;
     case 'showEx': { const id = t.dataset.id; modal(exerciseCard(id, 0, null)); break; }
     case 'addActivity': activityForm(); break;
+    case 'pastRoutine': modal(`<h2>Registrar rutina ya hecha</h2>
+      <label>¿Qué día?<input type="date" id="prDate" value="${today()}" max="${today()}"></label>
+      <label>Rutina<select id="prRoutine">${Object.entries(ROUTINES).map(([k, v]) => `<option value="${k}">${v.name}</option>`).join('')}</select></label>
+      <label>Duración (min)<input type="number" id="prMin" inputmode="numeric" placeholder="aprox."></label>
+      <p class="muted small">Después marcas el semáforo de cada ejercicio que hiciste y omites los que no.</p>
+      <button class="primary" data-act="startPast">Continuar</button>`); break;
+    case 'startPast': {
+      const d = $('#prDate').value || today(), rk = $('#prRoutine').value;
+      S.draft = { id: uid(), date: d > today() ? today() : d, routine: rk, start: Date.now(), past: true, fixedMin: num($('#prMin').value), painBefore: null, painAfter: null, items: routineItems(rk).map(id => ({ id, light: null, level: lvl(id).level })) };
+      save(); closeModal(); go('rutina'); break;
+    }
     case 'saveActivity': {
       S.activities.push({ id: uid(), date: $('#aDate').value || today(), time: '', type: $('#aType').value, min: num($('#aMin').value), hr: num($('#aHr').value), kcal: num($('#aKcal').value), km: num($('#aKm').value), note: $('#aNote').value.trim(), source: 'Manual' });
       save(); closeModal(); render(); toast('Actividad guardada'); break;
