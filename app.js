@@ -179,7 +179,7 @@ function viewSemana() {
   const doneN = week.filter(d => d <= t && dayDone(d).done).length;
   const mins = week.reduce((a, d) => a + S.sessions.filter(x => x.date === d).reduce((b, x) => b + (x.minutes || 0), 0) + S.activities.filter(x => x.date === d).reduce((b, x) => b + (x.min || 0), 0), 0);
   const pains = week.map(d => S.checkins[d] && S.checkins[d].pain).filter(v => v != null);
-  let html = `<header class="page"><p class="brand">Alex H&amp;S</p><h1>Tu semana</h1><p class="muted">${fmtShort(mon)} – ${fmtShort(addDays(mon, 6))}</p></header>
+  let html = `<header class="page ${S.settings.cover ? 'cover' : ''}">${S.settings.cover ? `<img src="${S.settings.cover}" alt="">` : ''}<div><p class="brand">Alex H&amp;S</p><h1>Tu semana</h1><p class="muted">${fmtShort(mon)} – ${fmtShort(addDays(mon, 6))}</p></div></header>
   <section class="card"><div class="weekstrip">${week.map(d => {
     const rk = routineFor(d), r = ROUTINES[rk], dd = dayDone(d), c = S.checkins[d];
     const st = d < t ? (dd.done ? 'done' : (r.train ? 'miss' : 'rest')) : d === t ? (dd.done ? 'done today' : 'today') : (r.train ? 'plan' : 'rest');
@@ -417,7 +417,7 @@ function viewHistorial() {
     } else {
       const a = x.a;
       html += `<section class="card hist"><div class="row between"><b>${esc(a.type)}</b><span class="muted">${fmtShort(a.date)}${a.time ? ' ' + esc(a.time) : ''}</span></div>
-      <p>${[a.min && `${a.min} min`, a.km && `${a.km} km`, a.hr && `FC ${a.hr}`, a.kcal && `${a.kcal} kcal`].filter(Boolean).join(' · ')}${a.source ? ` <span class="pill">${esc(a.source)}</span>` : ''}</p>${a.note ? `<p class="muted">${esc(a.note)}</p>` : ''}
+      <p>${[a.min && `${a.min} min`, a.km && `${a.km} km`, a.hr && `FC ${a.hr}`, a.kcal && `${a.kcal} kcal`, a.totalSets && `${a.totalSets} series`, a.totalReps && `${a.totalReps} reps`].filter(Boolean).join(' · ')}${a.source ? ` <span class="pill">${esc(a.source)}</span>` : ''}</p>${a.note ? `<p class="muted">${esc(a.note)}</p>` : ''}
       ${a.sets && a.sets.length ? `<ul class="plan">${groupSets(a.sets).map(g => `<li><span>${esc(g.name)}</span><small>${setsSummary(g.sets)}</small></li>`).join('')}</ul>` : ''}
       <button class="link danger small" data-act="delActivity" data-id="${a.id}">Borrar</button></section>`;
     }
@@ -554,6 +554,12 @@ function viewAjustes() {
     <label class="filebtn">Restaurar respaldo<input type="file" id="bkFile" accept=".json,application/json"></label>
     <p class="muted">Si olvidas la contraseña, el respaldo no se puede abrir. Nadie puede recuperarla.</p>
   </section>
+  <section class="card"><h2>Foto de portada</h2>
+    <p class="muted">Se guarda solo en este iPhone y aparece en la pantalla Semana.</p>
+    ${S.settings.cover ? `<img class="coverprev" src="${S.settings.cover}" alt="">` : ''}
+    <label class="filebtn">${S.settings.cover ? 'Cambiar foto' : 'Elegir foto'}<input type="file" id="coverFile" accept="image/*"></label>
+    ${S.settings.cover ? '<button class="link danger" data-act="removeCover">Quitar foto</button>' : ''}
+  </section>
   <section class="card"><h2>Días de entrenamiento</h2>
     <p class="muted">Recomendado: 4 o 5 días. Se alternan fuerza y remo + piso; los demás días son descanso activo (movilidad 12 min).</p>
     <div class="chips">${[1, 2, 3, 4, 5, 6, 0].map(d => `<button class="${S.settings.trainDays.includes(d) ? 'sel' : ''}" data-act="toggleDay" data-day="${d}">${DIAS[d].slice(0, 3)}</button>`).join('')}</div>
@@ -577,6 +583,7 @@ function viewAjustes() {
     <button class="small" data-act="importHealthText">Importar texto</button>
     <p><b>CSV de Garmin Connect:</b> en connect.garmin.com → Actividades → Exportar CSV.</p>
     <label class="filebtn">Importar CSV de actividades<input type="file" id="csvFile" accept=".csv,text/csv"></label>
+    <button class="small" data-act="proposeLevels">Ajustar niveles según mi historial</button>
   </section>
   <section class="card"><h2>Cuidados y medicamento</h2>
     <label>Medicamento diario<input id="setMed" value="${esc(S.settings.medName)}"></label>
@@ -643,6 +650,8 @@ function importGarminCSV(text) {
   const cCal = col(/^calories$/, /^calorias$/);
   const cTime = col(/^time$/, /^tiempo$/, /^duracion$/);
   const cHr = col(/^avg hr$/, /fc media/, /frecuencia cardiaca media/);
+  const cSets = col(/^total sets$/, /series totales/, /^series$/);
+  const cReps = col(/^total reps$/, /repeticiones totales/, /^repeticiones$/);
   if (cDate < 0) { toast('No reconocí el formato del CSV'); return; }
   const n = s => { if (s == null) return null; const v = parseFloat(String(s).replace(/,/g, '').replace(/[^\d.]/g, '')); return isNaN(v) ? null : v; };
   const dur = s => { if (!s) return null; const p = s.split(':').map(parseFloat); if (p.some(isNaN)) return null; return Math.round(p.length === 3 ? p[0] * 60 + p[1] + p[2] / 60 : p[0] + (p[1] || 0) / 60); };
@@ -651,11 +660,42 @@ function importGarminCSV(text) {
     const dt = (r[cDate] || '').trim();
     const m = dt.match(/(\d{4})-(\d{2})-(\d{2})[ T]?(\d{2}:\d{2})?/);
     if (!m) continue;
-    const a = { id: uid(), date: `${m[1]}-${m[2]}-${m[3]}`, time: m[4] || '', type: (cTitle >= 0 && r[cTitle]) || (cType >= 0 && r[cType]) || 'Actividad', min: cTime >= 0 ? dur(r[cTime]) : null, hr: cHr >= 0 ? n(r[cHr]) : null, kcal: cCal >= 0 ? n(r[cCal]) : null, km: cDist >= 0 ? n(r[cDist]) : null, source: 'Garmin' };
-    if (S.activities.some(x => x.date === a.date && x.time === a.time && x.source === 'Garmin')) continue;
+    const rawType = cType >= 0 ? r[cType] : '';
+    const a = { id: uid(), date: `${m[1]}-${m[2]}-${m[3]}`, time: m[4] || '', type: typeES(rawType) || (cTitle >= 0 && r[cTitle]) || 'Actividad', kind: kindOf(rawType), min: cTime >= 0 ? dur(r[cTime]) : null, hr: cHr >= 0 ? n(r[cHr]) : null, kcal: cCal >= 0 ? n(r[cCal]) : null, km: cDist >= 0 ? n(r[cDist]) || null : null, totalSets: cSets >= 0 ? n(r[cSets]) : null, totalReps: cReps >= 0 ? n(r[cReps]) : null, source: 'Garmin' };
+    if (S.activities.some(x => x.date === a.date && x.time === a.time)) continue;
     S.activities.push(a); added++;
   }
   save(); render(); toast(`${added} actividades nuevas importadas`);
+  if (added) setTimeout(() => proposeLevels(), 400);
+}
+function kindOf(t) { t = (t || '').toLowerCase(); return /row|remo/.test(t) ? 'remo' : /strength|fuerza/.test(t) ? 'fuerza' : /walk|camin|hik|sender/.test(t) ? 'caminata' : 'otra'; }
+function typeES(t) { const k = kindOf(t); return { remo: 'Remo', fuerza: 'Fuerza', caminata: /hik|sender/i.test(t) ? 'Senderismo' : 'Caminata' }[k] || t; }
+
+// Ajusta los niveles de inicio según tu historial de Garmin (últimas 4 semanas).
+// La bisagra y McKenzie siempre empiezan en el nivel más bajo, como pediste.
+function historyProfile() {
+  const since = addDays(today(), -28);
+  const acts = S.activities.filter(a => a.date >= since);
+  const str = acts.filter(a => (a.kind || kindOf(a.type)) === 'fuerza' || (a.sets && a.sets.length));
+  const row = acts.filter(a => (a.kind || kindOf(a.type)) === 'remo' && a.min);
+  const med = v => { const s = [...v].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : null; };
+  return { weeks: 4, strN: str.length, strMin: med(str.map(a => a.min).filter(Boolean)), strSets: med(str.map(a => a.totalSets).filter(Boolean)), rowN: row.length, rowMin: med(row.map(a => a.min)), rowHr: med(row.map(a => a.hr).filter(Boolean)), sessionsPerWeek: +(acts.filter(a => (a.min || 0) >= 20).length / 4).toFixed(1) };
+}
+function suggestedLevels(h) {
+  const out = {};
+  if (h.strN >= 4 && (h.strMin || 0) >= 35) Object.assign(out, { sentadilla: 3, remoMancuerna: 3, pressPecho: 3, jalon: 3, pallof: 2, maleta: 2, puente: 2, puenteMarcha: 2, birddog: 2, deadbug: 2, curlup: 2, plancha: 2, planchaFrontal: 2, abduccion: 2 });
+  if (h.rowN >= 1 && h.rowMin) { const lv = EXERCISES.remoC2.levels.map((l, i) => [l.min, i + 1, l.intervals]).filter(([m, , iv]) => !iv && m <= h.rowMin * 0.9).pop(); if (lv) out.remoC2 = Math.min(lv[1], 6); }
+  return Object.fromEntries(Object.entries(out).filter(([id, l]) => l > lvl(id).level));
+}
+function proposeLevels() {
+  const h = historyProfile(), sug = suggestedLevels(h);
+  const lines = Object.entries(sug).map(([id, l]) => `<li><span>${EXERCISES[id].name}</span><small>nivel ${lvl(id).level} → ${l}: ${EXERCISES[id].levels[l - 1].label}</small></li>`).join('');
+  modal(`<h2>Tu historial de Garmin</h2>
+    <p>Últimas 4 semanas: <b>${h.strN}</b> sesiones de fuerza${h.strMin ? ` (mediana ${h.strMin} min${h.strSets ? `, ${h.strSets} series` : ''})` : ''}, <b>${h.rowN}</b> de remo${h.rowMin ? ` (mediana ${h.rowMin} min${h.rowHr ? `, FC media ${h.rowHr}` : ''})` : ''}. Unas ${h.sessionsPerWeek} sesiones por semana.</p>
+    ${h.rowHr && h.rowHr > 125 ? '<p class="warnt">Tu remo va a una FC media alta para ser zona 2. Revisa tus zonas en el Fenix: la mayor parte del remo debería ser suave.</p>' : ''}
+    ${lines ? `<p>Ya tienes base, así que no tiene caso empezar desde cero. Propongo subir estos niveles de inicio:</p><ul class="plan">${lines}</ul>
+    <p class="muted small">La bisagra y McKenzie se quedan en el nivel más bajo para ver cómo responde tu dolor. El semáforo sigue ajustando todo.</p>
+    <button class="primary" data-act="applyLevels">Aplicar estos niveles</button>` : '<p>Tus niveles ya van de acuerdo con tu historial.</p>'}`);
 }
 
 // ---------- Respaldo cifrado (AES-GCM + PBKDF2) ----------
@@ -780,6 +820,17 @@ async function importBackup(file) {
   } catch { toast('Contraseña incorrecta o archivo dañado'); }
 }
 
+// ---------- Foto de portada (se reduce y se guarda solo aquí) ----------
+async function setCover(file) {
+  try {
+    const bmp = await createImageBitmap(file);
+    const W = 900, sc = Math.min(1, W / bmp.width);
+    const c = document.createElement('canvas'); c.width = Math.round(bmp.width * sc); c.height = Math.round(bmp.height * sc);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    S.settings.cover = c.toDataURL('image/jpeg', 0.8); save(); render(); toast('Foto guardada');
+  } catch { toast('No pude abrir esa foto'); }
+}
+
 // ---------- Modal / confirmación ----------
 function modal(inner) { const m = $('#modal'); m.innerHTML = `<div class="sheet"><button class="close" data-act="closeModal">✕</button>${inner}</div>`; m.hidden = false; return m; }
 function closeModal() { $('#modal').hidden = true; $('#modal').innerHTML = ''; }
@@ -818,6 +869,9 @@ document.addEventListener('click', async e => {
     case 'toggleDay': { const d = Number(t.dataset.day); const a = S.settings.trainDays; const i = a.indexOf(d); if (i >= 0) a.splice(i, 1); else a.push(d); save(); render(); break; }
     case 'exportFit': exportFit(t.dataset.k); break;
     case 'recipe': showRecipe(); break;
+    case 'applyLevels': { const sug = suggestedLevels(historyProfile()); for (const [id, l] of Object.entries(sug)) { const st = lvl(id); st.level = l; st.greens = 0; st.pendingUp = null; } save(); closeModal(); render(); toast('Niveles ajustados a tu historial'); break; }
+    case 'proposeLevels': proposeLevels(); break;
+    case 'removeCover': delete S.settings.cover; save(); render(); break;
     case 'finishRoutine': finishRoutine(); break;
     case 'cancelRoutine': if (confirmBox('¿Descartar la sesión en curso?')) { S.draft = null; save(); go('hoy'); } break;
     case 'timer': startTimer(Number(t.dataset.s)); break;
@@ -852,6 +906,7 @@ document.addEventListener('change', e => {
   if (e.target.id === 'bkFile' && e.target.files[0]) importBackup(e.target.files[0]);
   if (e.target.id === 'csvFile' && e.target.files[0]) e.target.files[0].text().then(importGarminCSV);
   if (e.target.id === 'fitFile' && e.target.files[0]) importFit(e.target.files[0]);
+  if (e.target.id === 'coverFile' && e.target.files[0]) setCover(e.target.files[0]);
 });
 // Tooltips de las gráficas (toque o puntero)
 document.addEventListener('pointerover', e => {
